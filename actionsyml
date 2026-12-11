@@ -1,0 +1,69 @@
+name: "cifi - CI Failure Diagnostics"
+author: "Tesslore Labs"
+description: "Diagnose supported CI failure patterns and publish an explainable report."
+
+inputs:
+  log-file:
+    description: "Path to a saved CI log, relative to the repository workspace."
+    required: true
+
+  parser:
+    description: "Optional parser: pytest, jest, cargo, github_actions, or generic."
+    required: false
+    default: ""
+
+  cifi-version:
+    description: "Exact tesslore-cifi PyPI version."
+    required: false
+    default: "0.2.2a0"
+
+  report-file:
+    description: "Path where the JSON diagnostic report will be saved."
+    required: false
+    default: "cifi-report.json"
+
+  fail-on-findings:
+    description: "Fail this action if a supported rule matches."
+    required: false
+    default: "false"
+
+outputs:
+  failure-count:
+    description: "Number of error diagnostics."
+    value: ${{ steps.run-cifi.outputs.failure-count }}
+
+  matched-count:
+    description: "Number of diagnostics with a matched rule."
+    value: ${{ steps.run-cifi.outputs.matched-count }}
+
+  report-file:
+    description: "Path to the JSON report."
+    value: ${{ steps.run-cifi.outputs.report-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install cifi
+      shell: bash
+      env:
+        CIFI_VERSION: ${{ inputs.cifi-version }}
+      run: |
+        python --version
+        python -m pip install --disable-pip-version-check --no-input \
+          --pre "tesslore-cifi==${CIFI_VERSION}"
+
+    - name: Analyse CI log
+      id: run-cifi
+      shell: bash
+      env:
+        CIFI_ACTION_PATH: ${{ github.action_path }}
+        CIFI_LOG_FILE: ${{ inputs.log-file }}
+        CIFI_PARSER: ${{ inputs.parser }}
+        CIFI_REPORT_FILE: ${{ inputs.report-file }}
+        CIFI_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+      run: |
+        python "$CIFI_ACTION_PATH/run_cifi.py"
+
+branding:
+  icon: terminal
+  color: green
