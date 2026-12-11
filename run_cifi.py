@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import secrets
@@ -300,7 +299,7 @@ def validate_configuration() -> tuple[str, int, int, int, bool]:
     if log_size > max_log_bytes:
         raise ValueError(f"Log file is {log_size} bytes; max-log-bytes is {max_log_bytes}.")
 
-    version = os.environ.get("CIFI_VERSION", "0.2.2a0").strip() or "0.2.2a0"
+    version = os.environ.get("CIFI_VERSION", "0.2.2a1").strip() or "0.2.2a1"
     if not VERSION_PATTERN.fullmatch(version):
         raise ValueError("cifi-version must be an exact package version.")
 
