@@ -45,7 +45,7 @@ Replace the action reference placeholder with the reviewed 40-character commit S
 |---|---:|---|---|
 | `log-file` | Yes | — | CI log path relative to `GITHUB_WORKSPACE`. |
 | `parser` | No | `auto` | `auto`, `github_actions`, `pytest`, `jest`, `cargo` or `generic`. |
-| `cifi-version` | No | `0.2.2a0` | Exact `tesslore-cifi` version installed from PyPI. |
+| `cifi-version` | No | `0.2.2a1` | Exact `tesslore-cifi` version installed from PyPI. |
 | `report-file` | No | `cifi-report.json` | Workspace-relative JSON report path. |
 | `fail-on-findings` | No | `false` | Fail this action when error diagnostics are found. |
 | `max-log-bytes` | No | `10485760` | Maximum log size (10 MiB; hard ceiling 100 MiB). |
@@ -90,6 +90,7 @@ For artifacts that contain reports, explicitly restrict who can access them and 
 
 - Python 3.10 or newer; the integration workflow covers Python 3.10, 3.11, 3.12 and 3.13.
 - Network access to PyPI and a log file already present in the checked-out workspace are required.
+- The default `0.2.2a1` prerelease candidate must be published to PyPI before this action revision is released for general use. The currently published `0.2.2a0` package predates the new size-limit and redaction API.
 - The action installs the exact `tesslore-cifi` version using the version pins in `constraints.txt`.
 - Update and test `constraints.txt` together with `cifi-version` when refreshing the package version.
 
@@ -104,6 +105,8 @@ For a failed test step, use `continue-on-error: true`, run cifi with `if: always
 Invalid configuration, missing or empty logs, oversized inputs, unsupported parsers, dependency installation errors, reports exceeding the size limit and report-writing errors fail the action. Configuration and input-size validation run before dependency installation.
 
 ## Tests
+
+The repository's hardening PR tests the action and matching core source revision together. The CI-only `CIFI_SOURCE_PATH` override is not a public action input and is omitted by normal consumers.
 
 The smoke-test workflow exercises all parser modes and auto-detection on Python 3.10–3.13. It also checks UTF-16 and UTF-8 BOM logs, summary privacy, strict-mode behavior, traversal and symlink rejection, invalid limits, input overwrite protection, missing and empty logs, secret redaction, oversized logs, report-size limits and caller-environment isolation.
 

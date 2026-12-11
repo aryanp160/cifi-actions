@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: aryanp160/cifi
-          ref: e6cb40c69a14b3c79d95625dd5aac64d5425330b
+          ref: b859b4a03ddbfa13485e7c8fcaa703c2e7d4c7ef
           path: cifi-core
           persist-credentials: false
 
@@ -46,6 +46,7 @@ jobs:
         id: cifi
         uses: ./
         with:
+          cifi-version: "0.2.2a0"
           log-file: tests/fixtures/${{ matrix.case }}.log
           parser: ${{ matrix.case }}
           report-file: build/cifi-report.json
@@ -109,6 +110,7 @@ jobs:
         id: utf16
         uses: ./
         with:
+          cifi-version: "0.2.2a0"
           log-file: utf16.log
           parser: pytest
           report-file: build/utf16-report.json
@@ -117,6 +119,7 @@ jobs:
         id: utf8bom
         uses: ./
         with:
+          cifi-version: "0.2.2a0"
           log-file: utf8-bom.log
           parser: pytest
           report-file: build/utf8-bom-report.json
@@ -203,6 +206,7 @@ jobs:
         id: redacted
         uses: ./
         with:
+          cifi-version: "0.2.2a0"
           log-file: sensitive.log
           parser: pytest
           report-file: build/redacted-report.json
@@ -218,6 +222,7 @@ jobs:
         id: capped
         uses: ./
         with:
+          cifi-version: "0.2.2a0"
           log-file: many-failures.log
           parser: pytest
           max-diagnostics: "2"
@@ -264,6 +269,7 @@ jobs:
         continue-on-error: true
         uses: ./
         with:
+          cifi-version: "0.2.2a0"
           log-file: tests/fixtures/pytest.log
           parser: pytest
           report-file: build/strict-report.json
@@ -443,6 +449,7 @@ jobs:
         continue-on-error: true
         uses: ./
         with:
+          cifi-version: "0.2.2a0"
           log-file: tests/fixtures/pytest.log
           report-file: build/tiny-report.json
           max-report-bytes: "1024"
