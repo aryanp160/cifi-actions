@@ -142,7 +142,7 @@ def write_summary(
     matched_count: int,
     report_relative: str,
 ) -> None:
-    """Write a useful summary using normalized metadata, never log-derived text."""
+    """Write counts only; never copy diagnostic or log-derived text to the job summary."""
     summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary_file:
         return
@@ -151,46 +151,15 @@ def write_summary(
     lines = [
         "## cifi — CI failure diagnostics",
         "",
-        f"- **Error diagnostics:** {failure_count}",
-        f"- **Rule-matched diagnostics:** {matched_count}",
-        f"- **JSON report:** {safe_markdown(report_relative, 240)}",
+        f"- **Error diagnostics:** {int(failure_count)}",
+        f"- **Rule matches:** {int(matched_count)}",
         "",
-        "Detailed explanations, source paths, remediation and log context are kept in the JSON report.",
-        "This summary intentionally omits log-derived text to reduce accidental disclosure.",
+        "### Findings summary",
         "",
+        f"cifi produced {len(diagnostics)} diagnostic item(s).",
+        "Diagnostic details and log context are available in the JSON report output.",
+        "No diagnostic messages, paths, explanations or remediation text are copied into this summary.",
     ]
-
-    if not diagnostics:
-        lines.append("No diagnostics were reported for this log.")
-    else:
-        lines.extend(["### Findings", ""])
-        for index, diagnostic in enumerate(diagnostics[:MAX_SUMMARY_ITEMS], start=1):
-            rule = diagnostic.get("rule_match") or {}
-            severity = safe_markdown(diagnostic.get("severity", "unknown"), 40)
-            category = safe_markdown(diagnostic.get("category", "unknown"), 80)
-
-            lines.extend([
-                f"#### Finding {index}",
-                "",
-                f"- **Severity:** {severity}",
-                f"- **Category:** {category}",
-            ])
-
-            if rule:
-                rule_id = safe_markdown(rule.get("rule_id", "Matched rule"), 80)
-                rule_name = safe_markdown(rule.get("rule_name", ""), 120)
-                lines.append(f"- **Rule:** {rule_id} — {rule_name}")
-            else:
-                lines.append("- **Rule:** No deterministic rule matched")
-
-            lines.append(
-                f"- **Confidence:** {confidence_label(diagnostic.get('confidence_score'))}"
-            )
-            lines.append("")
-
-        remaining = len(diagnostics) - MAX_SUMMARY_ITEMS
-        if remaining > 0:
-            lines.append(f"_And {remaining} additional finding(s) in the JSON report._")
 
     with open(summary_file, "a", encoding="utf-8") as handle:
         handle.write("\n".join(lines).rstrip() + "\n")

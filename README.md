@@ -68,7 +68,7 @@ Replace the action reference placeholder with the reviewed 40-character commit S
 
 ## GitHub Actions summary
 
-The job summary shows error counts, rule matches, normalized severity and categories, deterministic rule identifiers/names, and confidence labels. It deliberately omits log-derived summaries, source paths, explanations and raw excerpts to reduce accidental disclosure. Detailed explanations, paths, remediation and log context remain in the JSON report.
+The job summary shows only numeric error and rule-match counts plus static headings. It deliberately omits all per-diagnostic metadata and log-derived text, including summaries, paths, explanations, remediation and raw excerpts. Detailed findings remain in the JSON report.
 
 The JSON report can still contain diagnostic messages and context extracted from the source log. Review it before uploading or sharing it.
 
