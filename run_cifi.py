@@ -142,7 +142,7 @@ def write_summary(
     matched_count: int,
     report_relative: str,
 ) -> None:
-    """Write useful, bounded findings without copying raw log excerpts."""
+    """Write a useful summary using normalized metadata, never log-derived text."""
     summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary_file:
         return
@@ -155,6 +155,9 @@ def write_summary(
         f"- **Rule-matched diagnostics:** {matched_count}",
         f"- **JSON report:** {safe_markdown(report_relative, 240)}",
         "",
+        "Detailed explanations, source paths, remediation and log context are kept in the JSON report.",
+        "This summary intentionally omits log-derived text to reduce accidental disclosure.",
+        "",
     ]
 
     if not diagnostics:
@@ -163,15 +166,14 @@ def write_summary(
         lines.extend(["### Findings", ""])
         for index, diagnostic in enumerate(diagnostics[:MAX_SUMMARY_ITEMS], start=1):
             rule = diagnostic.get("rule_match") or {}
-            location = diagnostic.get("location") or {}
-            explanation = diagnostic.get("explainability") or {}
+            severity = safe_markdown(diagnostic.get("severity", "unknown"), 40)
+            category = safe_markdown(diagnostic.get("category", "unknown"), 80)
+
             lines.extend([
-                f"#### {index}. {safe_markdown(diagnostic.get('summary', 'Diagnostic'))}",
+                f"#### Finding {index}",
                 "",
-                (
-                    f"- **Severity:** {safe_markdown(diagnostic.get('severity', 'unknown'), 40)}"
-                    f" · **Category:** {safe_markdown(diagnostic.get('category', 'unknown'), 80)}"
-                ),
+                f"- **Severity:** {severity}",
+                f"- **Category:** {category}",
             ])
 
             if rule:
@@ -181,20 +183,9 @@ def write_summary(
             else:
                 lines.append("- **Rule:** No deterministic rule matched")
 
-            lines.append(f"- **Confidence:** {confidence_label(diagnostic.get('confidence_score'))}")
-
-            if location.get("file_path"):
-                location_text = safe_markdown(location["file_path"], 200)
-                if location.get("line_number"):
-                    location_text += f":{safe_markdown(location['line_number'], 20)}"
-                lines.append(f"- **Location:** {location_text}")
-
-            if explanation.get("reason"):
-                lines.append(f"- **Explanation:** {safe_markdown(explanation['reason'])}")
-            if diagnostic.get("suggested_remediation"):
-                lines.append(
-                    f"- **Suggested fix:** {safe_markdown(diagnostic['suggested_remediation'])}"
-                )
+            lines.append(
+                f"- **Confidence:** {confidence_label(diagnostic.get('confidence_score'))}"
+            )
             lines.append("")
 
         remaining = len(diagnostics) - MAX_SUMMARY_ITEMS
@@ -203,7 +194,6 @@ def write_summary(
 
     with open(summary_file, "a", encoding="utf-8") as handle:
         handle.write("\n".join(lines).rstrip() + "\n")
-
 
 def execute() -> int:
     """Run cifi inside the isolated environment after installation."""
