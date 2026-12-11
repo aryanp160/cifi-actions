@@ -22,9 +22,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
 
@@ -38,7 +38,7 @@ jobs:
 
       - name: Diagnose the test log
         if: always()
-        uses: aryanp160/cifi-actions@main
+        uses: aryanp160/cifi-actions@a52b87d364f20f2f96e7b5ca735e17979d484b7b
         with:
           log-file: pytest.log
           parser: pytest
@@ -50,7 +50,7 @@ jobs:
         run: exit 1
 ```
 
-For production workflows, replace the example `@main` ref with a full 40-character commit SHA so the action code is immutable. The `@main` reference is convenient for trying the current source, not the strongest supply-chain pin.
+The example pins each action to a full 40-character commit SHA. When upgrading cifi-actions, review the new commit and update this ref deliberately rather than using a moving branch name.
 
 ## Inputs
 
