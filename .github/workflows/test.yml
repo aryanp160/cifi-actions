@@ -187,11 +187,11 @@ jobs:
 
           Path("sensitive.log").write_text(
               "FAILED tests/test_auth.py::test_auth - AssertionError: "
-              "token=FAKE_PRIVATE_TOKEN_FOR_CIFI_TESTS_ONLY\\n",
+              "token=FAKE_PRIVATE_TOKEN_FOR_CIFI_TESTS_ONLY\n",
               encoding="utf-8",
           )
           Path("many-failures.log").write_text(
-              "\\n".join(
+              "\n".join(
                   f"FAILED tests/test_{i}.py::test_{i} - AssertionError"
                   for i in range(12)
               ),
