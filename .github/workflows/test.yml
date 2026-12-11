@@ -141,6 +141,77 @@ jobs:
               assert sentinel not in summary
           PY
 
+  report-security:
+    name: Secret redaction and diagnostic cap
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Create sensitive log and many-failure log
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          Path("sensitive.log").write_text(
+              "FAILED tests/test_auth.py::test_auth - AssertionError: "
+              "token=FAKE_PRIVATE_TOKEN_FOR_CIFI_TESTS_ONLY\\n",
+              encoding="utf-8",
+          )
+          Path("many-failures.log").write_text(
+              "\\n".join(
+                  f"FAILED tests/test_{i}.py::test_{i} - AssertionError"
+                  for i in range(12)
+              ),
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Run with default secret redaction
+        id: redacted
+        uses: ./
+        with:
+          log-file: sensitive.log
+          parser: pytest
+          report-file: build/redacted-report.json
+
+      - name: Assert secret was redacted from report
+        env:
+          REPORT_FILE: ${{ steps.redacted.outputs.report-file }}
+        run: |
+          grep -q "\\[REDACTED\\]" "$REPORT_FILE"
+          ! grep -q "FAKE_PRIVATE_TOKEN_FOR_CIFI_TESTS_ONLY" "$REPORT_FILE"
+
+      - name: Run with a diagnostic cap
+        id: capped
+        uses: ./
+        with:
+          log-file: many-failures.log
+          parser: pytest
+          max-diagnostics: "2"
+          report-file: build/capped-report.json
+
+      - name: Assert report retains no more than the configured cap
+        env:
+          REPORT_FILE: ${{ steps.capped.outputs.report-file }}
+          FAILURE_COUNT: ${{ steps.capped.outputs.failure-count }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path(os.environ["REPORT_FILE"]).read_text(encoding="utf-8"))
+          assert len(report["diagnostics"]) == 2
+          assert report["metadata"]["diagnostics_limit_reached"] is True
+          assert int(os.environ["FAILURE_COUNT"]) == 2
+          PY
+
   strict-mode:
     name: fail-on-findings behavior
     runs-on: ubuntu-latest
@@ -263,4 +334,77 @@ jobs:
       - name: Assert report path traversal was rejected
         env:
           ACTION_OUTCOME: ${{ steps.report-traversal.outcome }}
+        run: test "$ACTION_OUTCOME" = "failure"
+      - name: Create an outside file and a symlink
+        run: |
+          printf "outside workspace" > ../outside.log
+          ln -s ../outside.log symlink.log
+          ln -s ../outside-report.json symlink-report.json
+
+      - name: Reject symlink input
+        id: symlink-input
+        continue-on-error: true
+        uses: ./
+        with:
+          log-file: symlink.log
+
+      - name: Assert symlink input was rejected
+        env:
+          ACTION_OUTCOME: ${{ steps.symlink-input.outcome }}
+        run: test "$ACTION_OUTCOME" = "failure"
+
+      - name: Reject symlink output
+        id: symlink-output
+        continue-on-error: true
+        uses: ./
+        with:
+          log-file: tests/fixtures/pytest.log
+          report-file: symlink-report.json
+
+      - name: Assert symlink output was rejected
+        env:
+          ACTION_OUTCOME: ${{ steps.symlink-output.outcome }}
+        run: test "$ACTION_OUTCOME" = "failure"
+
+      - name: Create an oversized log
+        run: python -c "from pathlib import Path; Path('oversized.log').write_bytes(b'x' * 4096)"
+
+      - name: Reject oversized log
+        id: oversized
+        continue-on-error: true
+        uses: ./
+        with:
+          log-file: oversized.log
+          max-log-bytes: "32"
+
+      - name: Assert oversized log was rejected
+        env:
+          ACTION_OUTCOME: ${{ steps.oversized.outcome }}
+        run: test "$ACTION_OUTCOME" = "failure"
+
+      - name: Reject invalid diagnostic limit
+        id: invalid-limit
+        continue-on-error: true
+        uses: ./
+        with:
+          log-file: tests/fixtures/pytest.log
+          max-diagnostics: "0"
+
+      - name: Assert invalid diagnostic limit was rejected
+        env:
+          ACTION_OUTCOME: ${{ steps.invalid-limit.outcome }}
+        run: test "$ACTION_OUTCOME" = "failure"
+
+      - name: Reject oversized serialized report
+        id: report-size
+        continue-on-error: true
+        uses: ./
+        with:
+          log-file: tests/fixtures/pytest.log
+          report-file: build/tiny-report.json
+          max-report-bytes: "1024"
+
+      - name: Assert oversized report was rejected
+        env:
+          ACTION_OUTCOME: ${{ steps.report-size.outcome }}
         run: test "$ACTION_OUTCOME" = "failure"

@@ -3,48 +3,80 @@
 
 from __future__ import annotations
 
-import html
-import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import venv
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 
 SUPPORTED_PARSERS = {"auto", "github_actions", "pytest", "jest", "cargo", "generic"}
 VERSION_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.!+_-]*")
-MAX_SUMMARY_ITEMS = 20
-MAX_SUMMARY_VALUE_LENGTH = 500
+DEFAULT_MAX_LOG_BYTES = 10 * 1024 * 1024
+DEFAULT_MAX_DIAGNOSTICS = 500
+DEFAULT_MAX_REPORT_BYTES = 20 * 1024 * 1024
 
 
-def workspace_file(raw_value: str, label: str, workspace: Path, *, must_exist: bool = False) -> Path:
-    """Resolve a relative path and prevent reads or writes outside the workspace."""
+def positive_int_setting(name: str, default: int, minimum: int, maximum: int) -> int:
+    raw_value = os.environ.get(name, str(default)).strip()
+    if not raw_value.isdecimal():
+        raise ValueError(f"{name} must be a positive integer.")
+    value = int(raw_value)
+    if value < minimum or value > maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}.")
+    return value
+
+
+def workspace_file(
+    raw_value: str,
+    label: str,
+    workspace: Path,
+    *,
+    must_exist: bool = False,
+) -> Path:
+    """Resolve a workspace-relative path and reject traversal and symlink components."""
     value = raw_value.strip()
-    if not value or "\n" in value or "\r" in value:
+    if not value or "\n" in value or "\r" in value or "\x00" in value:
         raise ValueError(f"{label} must be a non-empty workspace-relative path.")
 
     candidate = Path(value)
-    if candidate.is_absolute():
+    windows_candidate = PureWindowsPath(value)
+    if candidate.is_absolute() or windows_candidate.is_absolute() or windows_candidate.drive:
         raise ValueError(f"{label} must be relative to GITHUB_WORKSPACE.")
 
-    resolved = (workspace / candidate).resolve()
+    current = workspace
+    for part in candidate.parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise ValueError(f"{label} must not contain parent-directory traversal.")
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"{label} must not contain symbolic links.")
+
+    resolved = current.resolve(strict=must_exist)
     try:
         resolved.relative_to(workspace)
     except ValueError as exc:
         raise ValueError(f"{label} must stay inside GITHUB_WORKSPACE.") from exc
 
     if must_exist and not resolved.is_file():
-        raise FileNotFoundError(f"{label} does not exist: {value}")
+        raise FileNotFoundError(f"{label} does not exist or is not a regular file: {value}")
+    if not must_exist and resolved.exists() and not resolved.is_file():
+        raise ValueError(f"{label} must identify a file, not a directory.")
     return resolved
 
 
-def read_log(path: Path) -> str:
-    """Decode UTF-8 and BOM-marked UTF-16 logs."""
-    raw = path.read_bytes()
+def read_log(path: Path, max_bytes: int) -> str:
+    """Read at most max_bytes plus one sentinel byte before decoding."""
+    with path.open("rb") as handle:
+        raw = handle.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(f"Log file exceeds the configured maximum of {max_bytes} bytes.")
+
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         return raw.decode("utf-16", errors="replace")
     if raw.startswith(b"\xef\xbb\xbf"):
@@ -52,8 +84,8 @@ def read_log(path: Path) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def validate_configuration() -> str:
-    """Fail fast on invalid configuration before creating a virtual environment."""
+def validate_configuration() -> tuple[str, int, int, int, bool]:
+    """Validate action inputs without reading the complete log."""
     workspace = Path(os.environ.get("GITHUB_WORKSPACE", Path.cwd())).resolve()
     if not workspace.is_dir():
         raise ValueError("GITHUB_WORKSPACE does not point to an existing directory.")
@@ -67,6 +99,16 @@ def validate_configuration() -> str:
     if log_path == report_path:
         raise ValueError("report-file must not overwrite the input log-file.")
 
+    max_log_bytes = positive_int_setting(
+        "CIFI_MAX_LOG_BYTES", DEFAULT_MAX_LOG_BYTES, 1, 100 * 1024 * 1024
+    )
+    max_diagnostics = positive_int_setting(
+        "CIFI_MAX_DIAGNOSTICS", DEFAULT_MAX_DIAGNOSTICS, 1, 10000
+    )
+    max_report_bytes = positive_int_setting(
+        "CIFI_MAX_REPORT_BYTES", DEFAULT_MAX_REPORT_BYTES, 1024, 100 * 1024 * 1024
+    )
+
     parser_name = os.environ.get("CIFI_PARSER", "auto").strip().lower() or "auto"
     if parser_name not in SUPPORTED_PARSERS:
         choices = ", ".join(sorted(SUPPORTED_PARSERS))
@@ -76,13 +118,27 @@ def validate_configuration() -> str:
     if fail_on_findings not in {"true", "false"}:
         raise ValueError("fail-on-findings must be either 'true' or 'false'.")
 
-    if not read_log(log_path).strip():
+    redact_setting = os.environ.get("CIFI_REDACT_SECRETS", "true").strip().lower()
+    if redact_setting not in {"true", "false"}:
+        raise ValueError("redact-secrets must be either 'true' or 'false'.")
+
+    log_size = log_path.stat().st_size
+    if log_size == 0:
         raise ValueError("The supplied CI log file is empty.")
+    if log_size > max_log_bytes:
+        raise ValueError(f"Log file is {log_size} bytes; max-log-bytes is {max_log_bytes}.")
 
     version = os.environ.get("CIFI_VERSION", "0.2.2a0").strip() or "0.2.2a0"
     if not VERSION_PATTERN.fullmatch(version):
         raise ValueError("cifi-version must be an exact package version.")
-    return version
+
+    return (
+        version,
+        max_log_bytes,
+        max_diagnostics,
+        max_report_bytes,
+        redact_setting == "true",
+    )
 
 
 def install_cifi(version: str, python_executable: Path) -> None:
@@ -113,36 +169,13 @@ def write_outputs(failure_count: int, matched_count: int, report_relative: str) 
         handle.write(f"report-file={report_relative}\n")
 
 
-def safe_markdown(value: Any, limit: int = MAX_SUMMARY_VALUE_LENGTH) -> str:
-    """Render untrusted diagnostic text as bounded, escaped Markdown text."""
-    text = " ".join(str(value if value is not None else "").split())
-    if len(text) > limit:
-        text = text[: limit - 1].rstrip() + "…"
-    text = html.escape(text, quote=True).replace("|", "&#124;")
-    for marker in ("\\", chr(96), "*", "_", "[", "]", "(", ")", "!"):
-        text = text.replace(marker, f"\\{marker}")
-    return text or "—"
-
-
-def confidence_label(score: Any) -> str:
-    try:
-        numeric_score = float(score)
-    except (TypeError, ValueError):
-        return "Unknown"
-    if numeric_score >= 0.85:
-        return "High"
-    if numeric_score >= 0.60:
-        return "Medium"
-    return "Low"
-
-
 def write_summary(
     report_data: dict[str, Any],
     failure_count: int,
     matched_count: int,
     report_relative: str,
 ) -> None:
-    """Write counts only; never copy diagnostic or log-derived text to the job summary."""
+    """Write aggregate counts only; never copy diagnostic or log-derived text."""
     summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary_file:
         return
@@ -160,14 +193,22 @@ def write_summary(
         "Diagnostic details and log context are available in the JSON report output.",
         "No diagnostic messages, paths, explanations or remediation text are copied into this summary.",
     ]
-
     with open(summary_file, "a", encoding="utf-8") as handle:
         handle.write("\n".join(lines).rstrip() + "\n")
+
 
 def execute() -> int:
     """Run cifi inside the isolated environment after installation."""
     from cifi.exporter import JSONExporter
     from cifi.pipeline import LogIntelligencePipeline
+
+    (
+        _version,
+        max_log_bytes,
+        max_diagnostics,
+        max_report_bytes,
+        redact_secrets,
+    ) = validate_configuration()
 
     workspace = Path(os.environ.get("GITHUB_WORKSPACE", Path.cwd())).resolve()
     log_path = workspace_file(
@@ -176,24 +217,21 @@ def execute() -> int:
     report_path = workspace_file(
         os.environ.get("CIFI_REPORT_FILE", "cifi-report.json"), "report-file", workspace
     )
-
     if log_path == report_path:
         raise ValueError("report-file must not overwrite the input log-file.")
 
     parser_name = os.environ.get("CIFI_PARSER", "auto").strip().lower() or "auto"
-    if parser_name not in SUPPORTED_PARSERS:
-        choices = ", ".join(sorted(SUPPORTED_PARSERS))
-        raise ValueError(f"Unsupported parser '{parser_name}'. Choose one of: {choices}.")
-
     fail_on_findings = os.environ.get("CIFI_FAIL_ON_FINDINGS", "false").strip().lower()
-    if fail_on_findings not in {"true", "false"}:
-        raise ValueError("fail-on-findings must be either 'true' or 'false'.")
 
-    log_content = read_log(log_path)
+    log_content = read_log(log_path, max_log_bytes)
     if not log_content.strip():
         raise ValueError("The supplied CI log file is empty.")
 
-    report = LogIntelligencePipeline().run(
+    pipeline = LogIntelligencePipeline(
+        max_input_bytes=max_log_bytes,
+        max_diagnostics=max_diagnostics,
+    )
+    report = pipeline.run(
         log_content,
         source_name=log_path.relative_to(workspace).as_posix(),
         parser_type=None if parser_name == "auto" else parser_name,
@@ -207,18 +245,24 @@ def execute() -> int:
     matched_count = sum(1 for item in diagnostics if item.rule_match is not None)
 
     report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_json = JSONExporter().export_json(report, pretty=True)
-    report_data = json.loads(report_json)
+    report_json = JSONExporter().export_json(
+        report,
+        pretty=True,
+        redact_secrets=redact_secrets,
+        max_bytes=max_report_bytes,
+    )
     report_path.write_text(report_json + "\n", encoding="utf-8")
 
     report_relative = report_path.relative_to(workspace).as_posix()
     write_outputs(failure_count, matched_count, report_relative)
-    write_summary(report_data, failure_count, matched_count, report_relative)
+    write_summary(json.loads(report_json), failure_count, matched_count, report_relative)
 
     print(
         f"cifi completed: {failure_count} error diagnostic(s), "
         f"{matched_count} rule-matched diagnostic(s)."
     )
+    if report.metadata.get("diagnostics_limit_reached"):
+        print("cifi reached its diagnostic limit; additional findings may have been omitted.")
     print(f"JSON report: {report_relative}")
 
     if fail_on_findings == "true" and failure_count > 0:
@@ -261,7 +305,7 @@ def main() -> int:
             return execute()
         if sys.argv[1:]:
             raise ValueError("run_cifi.py does not accept command-line arguments.")
-        version = validate_configuration()
+        version, *_ = validate_configuration()
         return run_isolated(version)
     except subprocess.CalledProcessError as error:
         print(
