@@ -301,7 +301,7 @@ def execute() -> int:
         report,
         pretty=True,
         redact_secrets=redact_secrets,
-        max_bytes=max_report_bytes,
+        max_bytes=max_report_bytes - 1,
     )
     report_path.write_text(report_json + "\n", encoding="utf-8")
 
