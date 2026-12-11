@@ -15,9 +15,9 @@ inputs:
     required: false
     default: "auto"
   cifi-version:
-    description: "Exact tesslore-cifi package version to install."
+    description: "Exact tesslore-cifi version to install from PyPI."
     required: false
-    default: "0.2.2a0"
+    default: "0.2.2a1"
   report-file:
     description: "Path for the JSON diagnostic report, relative to the workspace."
     required: false
@@ -26,6 +26,22 @@ inputs:
     description: "Fail this action when cifi reports one or more error diagnostics."
     required: false
     default: "false"
+  max-log-bytes:
+    description: "Maximum input log size in bytes (1 through 104857600)."
+    required: false
+    default: "10485760"
+  max-diagnostics:
+    description: "Maximum number of diagnostics retained (1 through 10000)."
+    required: false
+    default: "500"
+  max-report-bytes:
+    description: "Maximum serialized report size in bytes (1024 through 104857600)."
+    required: false
+    default: "20971520"
+  redact-secrets:
+    description: "Apply best-effort common-secret redaction before JSON export."
+    required: false
+    default: "true"
 
 outputs:
   failure-count:
@@ -50,4 +66,8 @@ runs:
         CIFI_VERSION: ${{ inputs.cifi-version }}
         CIFI_REPORT_FILE: ${{ inputs.report-file }}
         CIFI_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        CIFI_MAX_LOG_BYTES: ${{ inputs.max-log-bytes }}
+        CIFI_MAX_DIAGNOSTICS: ${{ inputs.max-diagnostics }}
+        CIFI_MAX_REPORT_BYTES: ${{ inputs.max-report-bytes }}
+        CIFI_REDACT_SECRETS: ${{ inputs.redact-secrets }}
       run: python "$GITHUB_ACTION_PATH/run_cifi.py"

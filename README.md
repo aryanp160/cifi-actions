@@ -1,6 +1,6 @@
 # cifi — CI Failure Diagnostics
 
-A GitHub Action that runs [cifi](https://github.com/aryanp160/cifi) against saved CI logs and writes an explainable JSON diagnostic report and a useful GitHub Actions job summary.
+A GitHub Action that runs [cifi](https://github.com/aryanp160/cifi) against a saved CI log and writes a bounded JSON diagnostic report plus an aggregate GitHub Actions job summary.
 
 ## Quick start
 
@@ -45,52 +45,78 @@ Replace the action reference placeholder with the reviewed 40-character commit S
 |---|---:|---|---|
 | `log-file` | Yes | — | CI log path relative to `GITHUB_WORKSPACE`. |
 | `parser` | No | `auto` | `auto`, `github_actions`, `pytest`, `jest`, `cargo` or `generic`. |
-| `cifi-version` | No | `0.2.2a0` | Exact `tesslore-cifi` version installed from PyPI. |
+| `cifi-version` | No | `0.2.2a1` | Exact `tesslore-cifi` version installed from PyPI. |
 | `report-file` | No | `cifi-report.json` | Workspace-relative JSON report path. |
 | `fail-on-findings` | No | `false` | Fail this action when error diagnostics are found. |
+| `max-log-bytes` | No | `10485760` | Maximum log size (10 MiB; hard ceiling 100 MiB). |
+| `max-diagnostics` | No | `500` | Maximum retained findings (hard ceiling 10,000). |
+| `max-report-bytes` | No | `20971520` | Maximum serialized JSON report size (20 MiB; hard ceiling 100 MiB). |
+| `redact-secrets` | No | `true` | Best-effort common credential redaction before JSON export. |
+
+Set lower limits when the workflow processes untrusted or unusually large logs. Set `redact-secrets: "false"` only when the raw report is intentionally required and its storage is appropriately restricted.
 
 ## Outputs
 
 | Output | Meaning |
 |---|---|
-| `failure-count` | Number of error-severity diagnostics. |
-| `matched-count` | Number of diagnostics matched to deterministic cifi rules. |
+| `failure-count` | Number of error-severity diagnostics retained in the report. |
+| `matched-count` | Number of retained diagnostics matched to deterministic cifi rules. |
 | `report-file` | Workspace-relative path to the JSON report. |
 
-## Runtime and installation
+When the parser reaches its diagnostic cap, report metadata records that additional findings may have been omitted. The output counts describe retained findings, not a guaranteed total across the entire log.
+
+## Resource bounds and path handling
+
+- The input is checked by file size before decoding and read once using a bounded read.
+- UTF-8, UTF-8 BOM and BOM-marked UTF-16 logs are supported.
+- cifi independently enforces an input byte limit and a diagnostic count limit.
+- Diagnostic messages, summaries, source locations and context lines are length-limited by the core parser layer.
+- The JSON serializer enforces the configured report-size limit before writing the report.
+- Absolute paths, parent-directory traversal and symbolic-link components are rejected for both input and output paths.
+- The action uses a temporary Python virtual environment under `RUNNER_TEMP`; it does not modify the caller's Python packages.
+- The temporary environment is removed automatically after execution.
+
+## Secret redaction and report privacy
+
+Redaction is enabled by default in this action. It covers common formats such as bearer credentials, GitHub/GitLab/Slack-style tokens, common API-key patterns, JWT-shaped strings, AWS access-key identifiers, and PEM private-key blocks.
+
+This is best-effort pattern matching, not a secret scanner or guarantee that every credential will be detected. Review reports before sharing them. The JSON report can still contain diagnostic messages, source paths, stack traces and other sensitive data that do not match a configured pattern.
+
+The job summary contains aggregate counts and static text only. It does not copy per-diagnostic messages, paths, explanations or remediation fields from the report.
+
+For artifacts that contain reports, explicitly restrict who can access them and set a retention period appropriate for the sensitivity of your CI output. Do not upload sensitive reports to public artifacts. Avoid running workflows that expose secrets to untrusted pull-request code.
+
+## Runtime and dependency installation
 
 - Python 3.10 or newer; the integration workflow covers Python 3.10, 3.11, 3.12 and 3.13.
-- The action creates a temporary virtual environment under `RUNNER_TEMP` and removes it after execution.
-- The caller's Python packages are not modified.
-- The exact `tesslore-cifi` version is installed using the tested dependency pins in `constraints.txt`.
+- Network access to PyPI and a log file already present in the checked-out workspace are required.
+- The default `0.2.2a1` prerelease candidate must be published to PyPI before this action revision is released for general use. The currently published `0.2.2a0` package predates the new size-limit and redaction API.
+- The action installs the exact `tesslore-cifi` version using the version pins in `constraints.txt`.
 - Update and test `constraints.txt` together with `cifi-version` when refreshing the package version.
-- Network access to PyPI and a log file already present in the workspace are required.
 
-## GitHub Actions summary
-
-The job summary shows only numeric error and rule-match counts plus static headings. It deliberately omits all per-diagnostic metadata and log-derived text, including summaries, paths, explanations, remediation and raw excerpts. Detailed findings remain in the JSON report.
-
-The JSON report can still contain diagnostic messages and context extracted from the source log. Review it before uploading or sharing it.
+The current constraints file pins dependency versions but does not yet provide a complete cross-platform hash lock. Do not describe this installation as hash-verified until that lock is added and verified against the selected distribution files.
 
 ## Failure behavior
 
-By default, findings do not change the job's success state. Set `fail-on-findings: "true"` to fail this action when error-severity diagnostics are found. For a failed test step, use `continue-on-error: true`, run cifi with `if: always()`, then explicitly restore the original test result.
+By default, findings do not change the job's success state. Set `fail-on-findings: "true"` to fail this action when one or more error-severity diagnostics are found.
 
-Invalid configuration, missing or empty logs, dependency installation errors and report-writing errors fail the action. Configuration validation runs before dependency installation.
+For a failed test step, use `continue-on-error: true`, run cifi with `if: always()`, then explicitly restore the original test result.
 
-## Security and privacy
-
-- No GitHub token or additional repository permissions are required.
-- Absolute paths and paths escaping `GITHUB_WORKSPACE` are rejected for both input and output.
-- Logs are processed locally on the runner and are not sent to Tesslore.
-- Raw log contents are not printed to the job summary.
-- The JSON report may contain file paths, excerpts or diagnostic messages. Treat it as sensitive and do not publish reports containing credentials or personal data.
-- Avoid exposing secrets to untrusted pull-request code.
+Invalid configuration, missing or empty logs, oversized inputs, unsupported parsers, dependency installation errors, reports exceeding the size limit and report-writing errors fail the action. Configuration and input-size validation run before dependency installation.
 
 ## Tests
 
-The smoke-test workflow exercises pytest, Jest, Cargo, GitHub Actions and generic parsers, plus automatic detection, on Python 3.10–3.13. It checks UTF-16 and UTF-8 BOM logs, summary content and privacy, strict-mode behavior, path traversal, unsupported parsers, input overwrite protection, missing and empty logs, and that installation leaves the caller's Python environment unchanged.
+The repository's hardening PR tests the action and matching core source revision together. The CI-only `CIFI_SOURCE_PATH` override is not a public action input and is omitted by normal consumers.
+
+The smoke-test workflow exercises all parser modes and auto-detection on Python 3.10–3.13. It also checks UTF-16 and UTF-8 BOM logs, summary privacy, strict-mode behavior, traversal and symlink rejection, invalid limits, input overwrite protection, missing and empty logs, secret redaction, oversized logs, report-size limits and caller-environment isolation.
 
 ## License
 
 Apache-2.0. See `LICENSE`.
+
+
+## Maintainer integration testing
+
+The repository CI workflow checks out the matching cifi source revision under `cifi-core/src` and sets the runner-only `CIFI_SOURCE_PATH` environment variable. This lets the integration suite exercise the action and core changes together before a new `tesslore-cifi` package version is published.
+
+`CIFI_SOURCE_PATH` is a maintainer/test override, not a public action input. Normal action consumers should omit it and install the published package selected by `cifi-version`.
