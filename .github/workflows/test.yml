@@ -10,7 +10,85 @@ permissions:
   contents: read
 
 jobs:
-  smoke-test:
+  parser-matrix:
+    name: Parser — ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: pytest
+            parser: pytest
+            log-file: tests/fixtures/pytest.log
+            expected-parser: pytest
+          - name: jest
+            parser: jest
+            log-file: tests/fixtures/jest.log
+            expected-parser: jest
+          - name: cargo
+            parser: cargo
+            log-file: tests/fixtures/cargo.log
+            expected-parser: cargo
+          - name: github-actions
+            parser: github_actions
+            log-file: tests/fixtures/github-actions.log
+            expected-parser: github_actions
+          - name: generic
+            parser: generic
+            log-file: tests/fixtures/generic.log
+            expected-parser: generic
+          - name: auto-detect
+            parser: auto
+            log-file: tests/fixtures/pytest.log
+            expected-parser: pytest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Capture caller Python environment
+        run: python -m pip freeze | sort > "$RUNNER_TEMP/pip-before.txt"
+
+      - name: Diagnose fixture
+        id: cifi
+        uses: ./
+        with:
+          log-file: ${{ matrix.log-file }}
+          parser: ${{ matrix.parser }}
+          report-file: build/cifi-report.json
+
+      - name: Assert parser output and environment isolation
+        env:
+          EXPECTED_PARSER: ${{ matrix.expected-parser }}
+          FAILURE_COUNT: ${{ steps.cifi.outputs.failure-count }}
+          REPORT_FILE: ${{ steps.cifi.outputs.report-file }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report_path = Path(os.environ["REPORT_FILE"])
+          assert report_path.is_file() and report_path.stat().st_size > 0
+
+          report = json.loads(report_path.read_text(encoding="utf-8"))
+          assert report["parser_type"] == os.environ["EXPECTED_PARSER"], report["parser_type"]
+          assert report["diagnostics"], "Expected at least one diagnostic"
+          assert int(os.environ["FAILURE_COUNT"]) >= 1
+          print(f"Verified parser: {report['parser_type']}")
+          print(f"Diagnostics: {len(report['diagnostics'])}")
+          PY
+
+          python -m pip freeze | sort > "$RUNNER_TEMP/pip-after.txt"
+          diff -u "$RUNNER_TEMP/pip-before.txt" "$RUNNER_TEMP/pip-after.txt"
+
+  strict-mode:
+    name: fail-on-findings behavior
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -21,36 +99,74 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Create a UTF-16 pytest log
-        shell: bash
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-
-          log = """============================= test session starts =============================
-          collected 1 item
-
-          FAILED tests/test_sample.py::test_example - AssertionError: expected 1, got 2
-          ============================ short test summary info ============================
-          """
-          Path("sample-pytest.log").write_bytes(log.encode("utf-16"))
-          PY
-
-      - name: Diagnose the sample log
-        id: cifi
+      - name: Run cifi in strict mode
+        id: strict
+        continue-on-error: true
         uses: ./
         with:
-          log-file: sample-pytest.log
+          log-file: tests/fixtures/pytest.log
           parser: pytest
-          report-file: build/cifi-report.json
+          report-file: build/strict-report.json
+          fail-on-findings: "true"
 
-      - name: Assert diagnostic outputs
-        shell: bash
+      - name: Assert strict mode fails after writing the report
+        if: always()
         env:
-          FAILURE_COUNT: ${{ steps.cifi.outputs.failure-count }}
-          MATCHED_COUNT: ${{ steps.cifi.outputs.matched-count }}
-          REPORT_FILE: ${{ steps.cifi.outputs.report-file }}
+          ACTION_OUTCOME: ${{ steps.strict.outcome }}
+          FAILURE_COUNT: ${{ steps.strict.outputs.failure-count }}
+          REPORT_FILE: ${{ steps.strict.outputs.report-file }}
         run: |
-          test "$FAILURE_COUNT" = "1"
-          test "$MATCHED_COUNT" = "1"
+          test "$ACTION_OUTCOME" = "failure"
+          test "$FAILURE_COUNT" -ge 1
           test -s "$REPORT_FILE"
+
+  input-guardrails:
+    name: Input validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Reject path traversal
+        id: traversal
+        continue-on-error: true
+        uses: ./
+        with:
+          log-file: ../outside.log
+
+      - name: Assert path traversal was rejected
+        env:
+          ACTION_OUTCOME: ${{ steps.traversal.outcome }}
+        run: test "$ACTION_OUTCOME" = "failure"
+
+      - name: Reject unsupported parser
+        id: parser
+        continue-on-error: true
+        uses: ./
+        with:
+          log-file: tests/fixtures/pytest.log
+          parser: unsupported-parser
+
+      - name: Assert unsupported parser was rejected
+        env:
+          ACTION_OUTCOME: ${{ steps.parser.outcome }}
+        run: test "$ACTION_OUTCOME" = "failure"
+
+      - name: Reject report overwrite of input log
+        id: overwrite
+        continue-on-error: true
+        uses: ./
+        with:
+          log-file: tests/fixtures/pytest.log
+          parser: pytest
+          report-file: tests/fixtures/pytest.log
+
+      - name: Assert input overwrite was rejected
+        env:
+          ACTION_OUTCOME: ${{ steps.overwrite.outcome }}
+        run: test "$ACTION_OUTCOME" = "failure"

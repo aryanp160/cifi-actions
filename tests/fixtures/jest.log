@@ -1,0 +1,7 @@
+FAIL src/example.test.js
+  ● example suite › should return the expected value
+
+    Expected: 5
+    Received: 4
+
+    at Object.<anonymous> (src/example.test.js:4:10)

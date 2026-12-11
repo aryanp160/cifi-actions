@@ -1,0 +1,5 @@
+============================= test session starts =============================
+collected 1 item
+
+FAILED tests/test_probe.py::test_failure - AssertionError: expected 5, got 4
+============================== 1 failed in 0.10s ==============================
