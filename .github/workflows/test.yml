@@ -11,37 +11,13 @@ permissions:
 
 jobs:
   parser-matrix:
-    name: Parser — ${{ matrix.name }} · Python ${{ matrix.python_version }}
+    name: Parser — ${{ matrix.case }} · Python ${{ matrix.python_version }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python_version: ["3.10", "3.11", "3.12", "3.13"]
-        include:
-          - name: pytest
-            parser: pytest
-            log_file: tests/fixtures/pytest.log
-            expected_parser: pytest
-          - name: jest
-            parser: jest
-            log_file: tests/fixtures/jest.log
-            expected_parser: jest
-          - name: cargo
-            parser: cargo
-            log_file: tests/fixtures/cargo.log
-            expected_parser: cargo
-          - name: github-actions
-            parser: github_actions
-            log_file: tests/fixtures/github-actions.log
-            expected_parser: github_actions
-          - name: generic
-            parser: generic
-            log_file: tests/fixtures/generic.log
-            expected_parser: generic
-          - name: auto-detect
-            parser: auto
-            log_file: tests/fixtures/pytest.log
-            expected_parser: pytest
+        case: [pytest, jest, cargo, github_actions, generic, auto]
 
     steps:
       - name: Check out repository
@@ -59,13 +35,13 @@ jobs:
         id: cifi
         uses: ./
         with:
-          log-file: ${{ matrix.log_file }}
-          parser: ${{ matrix.parser }}
+          log-file: tests/fixtures/${{ matrix.case }}.log
+          parser: ${{ matrix.case }}
           report-file: build/cifi-report.json
 
       - name: Assert parser output and environment isolation
         env:
-          EXPECTED_PARSER: ${{ matrix.expected_parser }}
+          EXPECTED_PARSER: ${{ matrix.case == 'auto' && 'pytest' || matrix.case }}
           FAILURE_COUNT: ${{ steps.cifi.outputs.failure-count }}
           REPORT_FILE: ${{ steps.cifi.outputs.report-file }}
         run: |
