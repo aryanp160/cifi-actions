@@ -1,0 +1,36 @@
+name: PyPI release readiness
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-core-release:
+    name: Verify required cifi package on PyPI
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Install the required published package from PyPI
+        run: python -m pip install --disable-pip-version-check --no-input --pre "tesslore-cifi==0.2.2a1"
+
+      - name: Verify required hardening API
+        run: |
+          python - <<'PY'
+          import inspect
+          from cifi.exporter import JSONExporter
+          from cifi.pipeline import LogIntelligencePipeline
+
+          pipeline_parameters = inspect.signature(LogIntelligencePipeline).parameters
+          exporter_parameters = inspect.signature(JSONExporter.export_json).parameters
+
+          assert {"max_input_bytes", "max_diagnostics"} <= set(pipeline_parameters)
+          assert {"redact_secrets", "max_bytes"} <= set(exporter_parameters)
+          assert callable(getattr(JSONExporter, "write_json", None))
+          print("PyPI package 0.2.2a1 exposes the Action-required API.")
+          PY
