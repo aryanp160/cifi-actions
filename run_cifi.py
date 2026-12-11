@@ -197,11 +197,45 @@ def write_summary(
         handle.write("\n".join(lines).rstrip() + "\n")
 
 
+def workspace_directory(
+    raw_value: str,
+    label: str,
+    workspace: Path,
+    *,
+    must_exist: bool = False,
+) -> Path:
+    """Resolve a workspace-relative directory and reject symlinks and traversal."""
+    value = raw_value.strip()
+    if not value or "\n" in value or "\r" in value or "\x00" in value:
+        raise ValueError(f"{label} must be a non-empty workspace-relative path.")
+
+    candidate = Path(value)
+    windows_candidate = PureWindowsPath(value)
+    if candidate.is_absolute() or windows_candidate.is_absolute() or windows_candidate.drive:
+        raise ValueError(f"{label} must be relative to GITHUB_WORKSPACE.")
+
+    current = workspace
+    for part in candidate.parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise ValueError(f"{label} must not contain parent-directory traversal.")
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"{label} must not contain symbolic links.")
+
+    resolved = current.resolve(strict=must_exist)
+    try:
+        resolved.relative_to(workspace)
+    except ValueError as exc:
+        raise ValueError(f"{label} must stay inside GITHUB_WORKSPACE.") from exc
+    if must_exist and not resolved.is_dir():
+        raise FileNotFoundError(f"{label} does not exist or is not a directory: {value}")
+    return resolved
+
+
 def execute() -> int:
     """Run cifi inside the isolated environment after installation."""
-    from cifi.exporter import JSONExporter
-    from cifi.pipeline import LogIntelligencePipeline
-
     (
         _version,
         max_log_bytes,
@@ -211,6 +245,23 @@ def execute() -> int:
     ) = validate_configuration()
 
     workspace = Path(os.environ.get("GITHUB_WORKSPACE", Path.cwd())).resolve()
+    source_setting = os.environ.get("CIFI_SOURCE_PATH", "").strip()
+    if source_setting:
+        source_path = workspace_directory(
+            source_setting,
+            "cifi-source-path",
+            workspace,
+            must_exist=True,
+        )
+        if not (source_path / "cifi" / "__init__.py").is_file():
+            raise ValueError("cifi-source-path must contain the cifi Python package.")
+        sys.path.insert(0, str(source_path))
+
+    # Import only after the optional workspace source path has been validated and
+    # added ahead of the installed wheel in sys.path.
+    from cifi.exporter import JSONExporter
+    from cifi.pipeline import LogIntelligencePipeline
+
     log_path = workspace_file(
         os.environ.get("CIFI_LOG_FILE", ""), "log-file", workspace, must_exist=True
     )
