@@ -183,7 +183,7 @@ jobs:
           python-version: "3.12"
 
       - name: Create empty log
-        run: : > empty.log
+        run: touch empty.log
 
       - name: Reject path traversal
         id: traversal
