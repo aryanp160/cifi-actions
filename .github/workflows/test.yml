@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: aryanp160/cifi
-          ref: b859b4a03ddbfa13485e7c8fcaa703c2e7d4c7ef
+          ref: effffba8ec80fb570dbef5b1738d716f0f52c019
           path: cifi-core
           persist-credentials: false
 
@@ -87,7 +87,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: aryanp160/cifi
-          ref: 71d35cd4a96bf8cf9e25dd14d553e0e9d4b995d0
+          ref: effffba8ec80fb570dbef5b1738d716f0f52c019
           path: cifi-core
           persist-credentials: false
 
@@ -156,7 +156,7 @@ jobs:
           with tempfile.TemporaryDirectory() as temporary_directory:
               summary_path = Path(temporary_directory) / "summary.md"
               os.environ["GITHUB_STEP_SUMMARY"] = str(summary_path)
-              write_summary(synthetic_report, 1, 1, "cifi-report.json")
+              write_summary(1, 1, 1, "cifi-report.json")
               summary = summary_path.read_text(encoding="utf-8")
               assert "Findings summary" in summary
               assert "Rule matches" in summary
@@ -174,7 +174,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: aryanp160/cifi
-          ref: 71d35cd4a96bf8cf9e25dd14d553e0e9d4b995d0
+          ref: effffba8ec80fb570dbef5b1738d716f0f52c019
           path: cifi-core
           persist-credentials: false
 
@@ -255,7 +255,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: aryanp160/cifi
-          ref: 71d35cd4a96bf8cf9e25dd14d553e0e9d4b995d0
+          ref: effffba8ec80fb570dbef5b1738d716f0f52c019
           path: cifi-core
           persist-credentials: false
 
@@ -297,7 +297,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: aryanp160/cifi
-          ref: 71d35cd4a96bf8cf9e25dd14d553e0e9d4b995d0
+          ref: effffba8ec80fb570dbef5b1738d716f0f52c019
           path: cifi-core
           persist-credentials: false
 
@@ -458,3 +458,19 @@ jobs:
         env:
           ACTION_OUTCOME: ${{ steps.report-size.outcome }}
         run: test "$ACTION_OUTCOME" = "failure"
+
+
+  runner-filesystem:
+    name: Descriptor-based filesystem race tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Test descriptor-relative no-follow file operations
+        run: python -m unittest discover -s tests -p "test_*.py" -v
