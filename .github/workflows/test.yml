@@ -48,9 +48,9 @@ jobs:
       - name: Assert diagnostic outputs
         shell: bash
         env:
-          FAILURE_COUNT: \${{ steps.cifi.outputs.failure-count }}
-          MATCHED_COUNT: \${{ steps.cifi.outputs.matched-count }}
-          REPORT_FILE: \${{ steps.cifi.outputs.report-file }}
+          FAILURE_COUNT: ${{ steps.cifi.outputs.failure-count }}
+          MATCHED_COUNT: ${{ steps.cifi.outputs.matched-count }}
+          REPORT_FILE: ${{ steps.cifi.outputs.report-file }}
         run: |
           test "$FAILURE_COUNT" = "1"
           test "$MATCHED_COUNT" = "1"
