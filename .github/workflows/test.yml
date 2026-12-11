@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: aryanp160/cifi
-          ref: 71d35cd4a96bf8cf9e25dd14d553e0e9d4b995d0
+          ref: e6cb40c69a14b3c79d95625dd5aac64d5425330b
           path: cifi-core
           persist-credentials: false
 
