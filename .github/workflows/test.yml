@@ -110,7 +110,7 @@ jobs:
           test -s "$REPORT_UTF16"
           test -s "$REPORT_UTF8_BOM"
           grep -q "Findings" "$GITHUB_STEP_SUMMARY"
-          grep -q "Suggested fix" "$GITHUB_STEP_SUMMARY"
+          grep -q "Rule" "$GITHUB_STEP_SUMMARY"
           ! grep -q "SECRET_SENTINEL_SHOULD_NOT_APPEAR" "$GITHUB_STEP_SUMMARY"
 
   strict-mode:
