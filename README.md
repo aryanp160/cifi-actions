@@ -68,10 +68,11 @@ When the parser reaches its diagnostic cap, report metadata records that additio
 ## Resource bounds and path handling
 
 - The input is checked by file size before decoding and read once using a bounded read.
+- On POSIX runners, input and output operations use workspace-relative directory descriptors and `O_NOFOLLOW`; report writes use a private temporary file and atomic replacement. This prevents symlink replacement between validation and use. Windows uses a validated path-based fallback because the required no-follow descriptor APIs are not exposed consistently by Python there.
 - UTF-8, UTF-8 BOM and BOM-marked UTF-16 logs are supported.
 - cifi independently enforces an input byte limit and a diagnostic count limit.
 - Diagnostic messages, summaries, source locations and context lines are length-limited by the core parser layer.
-- The JSON serializer enforces the configured report-size limit before writing the report.
+- The JSON serializer measures the JSON-compatible report tree before encoding, then writes incrementally through the encoder; the Action streams directly to a temporary report file instead of building a second full JSON string.
 - Absolute paths, parent-directory traversal and symbolic-link components are rejected for both input and output paths.
 - The action uses a temporary Python virtual environment under `RUNNER_TEMP`; it does not modify the caller's Python packages.
 - The temporary environment is removed automatically after execution.
@@ -90,11 +91,13 @@ For artifacts that contain reports, explicitly restrict who can access them and 
 
 - Python 3.10 or newer; the integration workflow covers Python 3.10, 3.11, 3.12 and 3.13.
 - Network access to PyPI and a log file already present in the checked-out workspace are required.
-- The default `0.2.2a1` prerelease candidate must be published to PyPI before this action revision is released for general use. The currently published `0.2.2a0` package predates the new size-limit and redaction API.
+- The default `0.2.2a1` prerelease candidate must be published to PyPI before this action revision is released for general use. The currently published `0.2.2a0` package predates the new size-limit, redaction and streaming-writer APIs and is not a compatible fallback.
+- The runner performs an API compatibility check after installation and stops with an explicit error if the selected package does not provide the required hardening interfaces.
+- Before publishing an Action release, run the manual **PyPI release readiness** workflow. It performs a clean install of `0.2.2a1` and verifies the expected API surface.
 - The action installs the exact `tesslore-cifi` version using the version pins in `constraints.txt`.
 - Update and test `constraints.txt` together with `cifi-version` when refreshing the package version.
 
-The current constraints file pins dependency versions but does not yet provide a complete cross-platform hash lock. Do not describe this installation as hash-verified until that lock is added and verified against the selected distribution files.
+The current constraints file pins dependency versions but does not yet provide a complete cross-platform hash lock. The `pydantic-core` wheel set varies by Python ABI and runner platform, and the not-yet-published `0.2.2a1` distribution has no verified PyPI artifact hash available yet. Do not describe this installation as hash-verified until a complete lock containing the package and every supported dependency artifact is committed and CI-tested with `pip --require-hashes`.
 
 ## Failure behavior
 
