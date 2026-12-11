@@ -110,3 +110,10 @@ The smoke-test workflow exercises all parser modes and auto-detection on Python 
 ## License
 
 Apache-2.0. See `LICENSE`.
+
+
+## Maintainer integration testing
+
+The repository CI workflow checks out the matching cifi source revision under `cifi-core/src` and sets the runner-only `CIFI_SOURCE_PATH` environment variable. This lets the integration suite exercise the action and core changes together before a new `tesslore-cifi` package version is published.
+
+`CIFI_SOURCE_PATH` is a maintainer/test override, not a public action input. Normal action consumers should omit it and install the published package selected by `cifi-version`.
