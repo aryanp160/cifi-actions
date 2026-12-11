@@ -32,7 +32,6 @@ jobs:
 
           FAILED tests/test_sample.py::test_example - AssertionError: expected 1, got 2
           ============================ short test summary info ============================
-          FAILED tests/test_sample.py::test_example
           """
           Path("sample-pytest.log").write_bytes(log.encode("utf-16"))
           PY
