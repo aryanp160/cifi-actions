@@ -11,11 +11,12 @@ permissions:
 
 jobs:
   parser-matrix:
-    name: Parser — ${{ matrix.name }}
+    name: Parser — ${{ matrix.name }} · Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
         include:
           - name: pytest
             parser: pytest
@@ -49,7 +50,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       - name: Capture caller Python environment
         run: python -m pip freeze | sort > "$RUNNER_TEMP/pip-before.txt"
@@ -86,6 +87,55 @@ jobs:
 
           python -m pip freeze | sort > "$RUNNER_TEMP/pip-after.txt"
           diff -u "$RUNNER_TEMP/pip-before.txt" "$RUNNER_TEMP/pip-after.txt"
+
+  encoding-and-summary:
+    name: Log encodings and useful summary
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Create BOM-marked log fixtures
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          source = Path("tests/fixtures/pytest.log").read_text(encoding="utf-8")
+          Path("utf16.log").write_bytes(source.encode("utf-16"))
+          Path("utf8-bom.log").write_bytes(source.encode("utf-8-sig"))
+          PY
+
+      - name: Diagnose UTF-16 log
+        id: utf16
+        uses: ./
+        with:
+          log-file: utf16.log
+          parser: pytest
+          report-file: build/utf16-report.json
+
+      - name: Diagnose UTF-8 BOM log
+        id: utf8bom
+        uses: ./
+        with:
+          log-file: utf8-bom.log
+          parser: pytest
+          report-file: build/utf8-bom-report.json
+
+      - name: Verify reports and summary privacy
+        env:
+          REPORT_UTF16: ${{ steps.utf16.outputs.report-file }}
+          REPORT_UTF8_BOM: ${{ steps.utf8bom.outputs.report-file }}
+        run: |
+          test -s "$REPORT_UTF16"
+          test -s "$REPORT_UTF8_BOM"
+          grep -q "Findings" "$GITHUB_STEP_SUMMARY"
+          grep -q "Suggested fix" "$GITHUB_STEP_SUMMARY"
+          ! grep -q "SECRET_SENTINEL_SHOULD_NOT_APPEAR" "$GITHUB_STEP_SUMMARY"
 
   strict-mode:
     name: fail-on-findings behavior
@@ -132,6 +182,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Create empty log
+        run: : > empty.log
+
       - name: Reject path traversal
         id: traversal
         continue-on-error: true
@@ -157,7 +210,7 @@ jobs:
           ACTION_OUTCOME: ${{ steps.parser.outcome }}
         run: test "$ACTION_OUTCOME" = "failure"
 
-      - name: Reject report overwrite of input log
+      - name: Reject input log overwrite
         id: overwrite
         continue-on-error: true
         uses: ./
@@ -166,7 +219,44 @@ jobs:
           parser: pytest
           report-file: tests/fixtures/pytest.log
 
-      - name: Assert input overwrite was rejected
+      - name: Assert input log overwrite was rejected
         env:
           ACTION_OUTCOME: ${{ steps.overwrite.outcome }}
+        run: test "$ACTION_OUTCOME" = "failure"
+
+      - name: Reject missing log
+        id: missing
+        continue-on-error: true
+        uses: ./
+        with:
+          log-file: missing.log
+
+      - name: Assert missing log was rejected
+        env:
+          ACTION_OUTCOME: ${{ steps.missing.outcome }}
+        run: test "$ACTION_OUTCOME" = "failure"
+
+      - name: Reject empty log
+        id: empty
+        continue-on-error: true
+        uses: ./
+        with:
+          log-file: empty.log
+
+      - name: Assert empty log was rejected
+        env:
+          ACTION_OUTCOME: ${{ steps.empty.outcome }}
+        run: test "$ACTION_OUTCOME" = "failure"
+
+      - name: Reject report path traversal
+        id: report-traversal
+        continue-on-error: true
+        uses: ./
+        with:
+          log-file: tests/fixtures/pytest.log
+          report-file: ../outside.json
+
+      - name: Assert report path traversal was rejected
+        env:
+          ACTION_OUTCOME: ${{ steps.report-traversal.outcome }}
         run: test "$ACTION_OUTCOME" = "failure"

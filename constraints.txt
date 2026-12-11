@@ -1,0 +1,12 @@
+# Exact transitive environment verified with tesslore-cifi 0.2.2a0.
+# Update this lock together with the package version when refreshing the action.
+annotated-types==0.8.0
+click==8.5.1
+markdown-it-py==4.3.0
+mdurl==0.1.2
+pydantic==2.14.4
+pydantic-core==2.50.5
+pygments==2.21.0
+rich==15.0.0
+typing-extensions==4.16.0
+typing-inspection==0.4.5

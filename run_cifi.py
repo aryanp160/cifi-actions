@@ -52,15 +52,51 @@ def read_log(path: Path) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def install_cifi(version: str, python_executable: Path) -> None:
-    """Install the exact package version into the temporary virtual environment."""
+def validate_configuration() -> str:
+    """Fail fast on invalid configuration before creating a virtual environment."""
+    workspace = Path(os.environ.get("GITHUB_WORKSPACE", Path.cwd())).resolve()
+    if not workspace.is_dir():
+        raise ValueError("GITHUB_WORKSPACE does not point to an existing directory.")
+
+    log_path = workspace_file(
+        os.environ.get("CIFI_LOG_FILE", ""), "log-file", workspace, must_exist=True
+    )
+    report_path = workspace_file(
+        os.environ.get("CIFI_REPORT_FILE", "cifi-report.json"), "report-file", workspace
+    )
+    if log_path == report_path:
+        raise ValueError("report-file must not overwrite the input log-file.")
+
+    parser_name = os.environ.get("CIFI_PARSER", "auto").strip().lower() or "auto"
+    if parser_name not in SUPPORTED_PARSERS:
+        choices = ", ".join(sorted(SUPPORTED_PARSERS))
+        raise ValueError(f"Unsupported parser '{parser_name}'. Choose one of: {choices}.")
+
+    fail_on_findings = os.environ.get("CIFI_FAIL_ON_FINDINGS", "false").strip().lower()
+    if fail_on_findings not in {"true", "false"}:
+        raise ValueError("fail-on-findings must be either 'true' or 'false'.")
+
+    if not read_log(log_path).strip():
+        raise ValueError("The supplied CI log file is empty.")
+
+    version = os.environ.get("CIFI_VERSION", "0.2.2a0").strip() or "0.2.2a0"
     if not VERSION_PATTERN.fullmatch(version):
         raise ValueError("cifi-version must be an exact package version.")
+    return version
+
+
+def install_cifi(version: str, python_executable: Path) -> None:
+    """Install the exact package version with tested dependency constraints."""
+    action_path = Path(os.environ.get("CIFI_ACTION_PATH", Path(__file__).resolve().parent))
+    constraints_path = action_path / "constraints.txt"
+    if not constraints_path.is_file():
+        raise FileNotFoundError("The action's dependency constraints file is missing.")
 
     subprocess.run(
         [
             str(python_executable), "-m", "pip", "install",
             "--disable-pip-version-check", "--no-input", "--pre",
+            "--constraint", str(constraints_path),
             f"tesslore-cifi=={version}",
         ],
         check=True,
@@ -175,15 +211,13 @@ def execute() -> int:
     from cifi.pipeline import LogIntelligencePipeline
 
     workspace = Path(os.environ.get("GITHUB_WORKSPACE", Path.cwd())).resolve()
-    if not workspace.is_dir():
-        raise ValueError("GITHUB_WORKSPACE does not point to an existing directory.")
-
     log_path = workspace_file(
         os.environ.get("CIFI_LOG_FILE", ""), "log-file", workspace, must_exist=True
     )
     report_path = workspace_file(
         os.environ.get("CIFI_REPORT_FILE", "cifi-report.json"), "report-file", workspace
     )
+
     if log_path == report_path:
         raise ValueError("report-file must not overwrite the input log-file.")
 
@@ -268,7 +302,7 @@ def main() -> int:
             return execute()
         if sys.argv[1:]:
             raise ValueError("run_cifi.py does not accept command-line arguments.")
-        version = os.environ.get("CIFI_VERSION", "0.2.2a0").strip() or "0.2.2a0"
+        version = validate_configuration()
         return run_isolated(version)
     except subprocess.CalledProcessError as error:
         print(
