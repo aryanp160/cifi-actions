@@ -30,13 +30,13 @@ inputs:
 outputs:
   failure-count:
     description: "Number of error-severity diagnostics."
-    value: \${{ steps.run-cifi.outputs.failure-count }}
+    value: ${{ steps.run-cifi.outputs.failure-count }}
   matched-count:
     description: "Number of diagnostics matched to a deterministic cifi rule."
-    value: \${{ steps.run-cifi.outputs.matched-count }}
+    value: ${{ steps.run-cifi.outputs.matched-count }}
   report-file:
     description: "Workspace-relative path to the JSON diagnostic report."
-    value: \${{ steps.run-cifi.outputs.report-file }}
+    value: ${{ steps.run-cifi.outputs.report-file }}
 
 runs:
   using: "composite"
@@ -45,9 +45,9 @@ runs:
       id: run-cifi
       shell: bash
       env:
-        CIFI_LOG_FILE: \${{ inputs.log-file }}
-        CIFI_PARSER: \${{ inputs.parser }}
-        CIFI_VERSION: \${{ inputs.cifi-version }}
-        CIFI_REPORT_FILE: \${{ inputs.report-file }}
-        CIFI_FAIL_ON_FINDINGS: \${{ inputs.fail-on-findings }}
+        CIFI_LOG_FILE: ${{ inputs.log-file }}
+        CIFI_PARSER: ${{ inputs.parser }}
+        CIFI_VERSION: ${{ inputs.cifi-version }}
+        CIFI_REPORT_FILE: ${{ inputs.report-file }}
+        CIFI_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
       run: python "$GITHUB_ACTION_PATH/run_cifi.py"
