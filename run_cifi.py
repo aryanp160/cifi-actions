@@ -6,11 +6,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
+import stat
 import subprocess
 import sys
 import tempfile
 import venv
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 
@@ -71,18 +73,187 @@ def workspace_file(
     return resolved
 
 
-def read_log(path: Path, max_bytes: int) -> str:
-    """Read at most max_bytes plus one sentinel byte before decoding."""
-    with path.open("rb") as handle:
-        raw = handle.read(max_bytes + 1)
+def _workspace_parts(raw_value: str, label: str) -> tuple[str, ...]:
+    """Return validated relative path components without resolving them through the filesystem."""
+    value = raw_value.strip()
+    if not value or "\n" in value or "\r" in value or "\x00" in value:
+        raise ValueError(f"{label} must be a non-empty workspace-relative path.")
+
+    candidate = Path(value)
+    windows_candidate = PureWindowsPath(value)
+    if candidate.is_absolute() or windows_candidate.is_absolute() or windows_candidate.drive:
+        raise ValueError(f"{label} must be relative to GITHUB_WORKSPACE.")
+
+    parts = tuple(part for part in candidate.parts if part not in ("", "."))
+    if not parts:
+        raise ValueError(f"{label} must identify a file inside GITHUB_WORKSPACE.")
+    if any(part == ".." for part in parts):
+        raise ValueError(f"{label} must not contain parent-directory traversal.")
+    return parts
+
+
+def _supports_descriptor_io() -> bool:
+    """Whether this platform supports no-follow, directory-relative file operations."""
+    return (
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and os.open in os.supports_dir_fd
+        and os.rename in os.supports_dir_fd
+    )
+
+
+def _open_workspace_directory(
+    workspace: Path,
+    parts: tuple[str, ...],
+    *,
+    create: bool = False,
+) -> int:
+    """Open a workspace subdirectory chain using directory descriptors and O_NOFOLLOW."""
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    current_fd = os.open(str(workspace), directory_flags)
+    try:
+        for part in parts:
+            try:
+                next_fd = os.open(part, directory_flags, dir_fd=current_fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                os.mkdir(part, mode=0o755, dir_fd=current_fd)
+                next_fd = os.open(part, directory_flags, dir_fd=current_fd)
+            os.close(current_fd)
+            current_fd = next_fd
+        return current_fd
+    except Exception:
+        os.close(current_fd)
+        raise
+
+
+def _decode_log(raw: bytes, max_bytes: int) -> str:
     if len(raw) > max_bytes:
         raise ValueError(f"Log file exceeds the configured maximum of {max_bytes} bytes.")
-
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         return raw.decode("utf-16", errors="replace")
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw.decode("utf-8-sig", errors="replace")
     return raw.decode("utf-8", errors="replace")
+
+
+def read_workspace_log(workspace: Path, relative_path: str, max_bytes: int) -> str:
+    """Read a log through a no-follow file descriptor where the OS supports it."""
+    parts = _workspace_parts(relative_path, "log-file")
+    if not _supports_descriptor_io():
+        # Windows and other platforms without dir_fd/O_NOFOLLOW retain the validated
+        # path-based fallback. The stronger race-resistant guarantee is POSIX-only.
+        path = workspace_file(relative_path, "log-file", workspace, must_exist=True)
+        with path.open("rb") as handle:
+            return _decode_log(handle.read(max_bytes + 1), max_bytes)
+
+    parent_fd = _open_workspace_directory(workspace, parts[:-1])
+    file_fd = None
+    try:
+        file_fd = os.open(
+            parts[-1],
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            dir_fd=parent_fd,
+        )
+        if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+            raise ValueError("log-file must identify a regular file.")
+        with os.fdopen(file_fd, "rb") as handle:
+            file_fd = None
+            return _decode_log(handle.read(max_bytes + 1), max_bytes)
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        os.close(parent_fd)
+
+
+def write_workspace_report(
+    workspace: Path,
+    relative_path: str,
+    exporter: Any,
+    report: Any,
+    *,
+    max_bytes: int,
+    redact_secrets: bool,
+) -> None:
+    """Write a bounded report using dirfd/O_NOFOLLOW and atomic replacement on POSIX."""
+    parts = _workspace_parts(relative_path, "report-file")
+    if _supports_descriptor_io():
+        parent_fd = _open_workspace_directory(workspace, parts[:-1], create=True)
+        temporary_name = f".cifi-{secrets.token_hex(16)}.tmp"
+        file_fd = None
+        try:
+            file_fd = os.open(
+                temporary_name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                | getattr(os, "O_CLOEXEC", 0),
+                0o600,
+                dir_fd=parent_fd,
+            )
+            with os.fdopen(file_fd, "w", encoding="utf-8", newline="") as handle:
+                file_fd = None
+                exporter.write_json(
+                    report,
+                    handle,
+                    pretty=True,
+                    redact_secrets=redact_secrets,
+                    max_bytes=max_bytes - 1,
+                )
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(
+                temporary_name,
+                parts[-1],
+                src_dir_fd=parent_fd,
+                dst_dir_fd=parent_fd,
+            )
+            temporary_name = ""
+        finally:
+            if file_fd is not None:
+                os.close(file_fd)
+            if temporary_name:
+                try:
+                    os.unlink(temporary_name, dir_fd=parent_fd)
+                except FileNotFoundError:
+                    pass
+            os.close(parent_fd)
+        return
+
+    # Path-based fallback for platforms without descriptor-relative no-follow APIs.
+    target = workspace_file(relative_path, "report-file", workspace)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            prefix=".cifi-",
+            suffix=".tmp",
+            dir=target.parent,
+            delete=False,
+        ) as handle:
+            temporary_path = handle.name
+            exporter.write_json(
+                report,
+                handle,
+                pretty=True,
+                redact_secrets=redact_secrets,
+                max_bytes=max_bytes - 1,
+            )
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, target)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            try:
+                os.unlink(temporary_path)
+            except FileNotFoundError:
+                pass
 
 
 def validate_configuration() -> tuple[str, int, int, int, bool]:
@@ -149,15 +320,25 @@ def install_cifi(version: str, python_executable: Path) -> None:
     if not constraints_path.is_file():
         raise FileNotFoundError("The action's dependency constraints file is missing.")
 
-    subprocess.run(
-        [
-            str(python_executable), "-m", "pip", "install",
-            "--disable-pip-version-check", "--no-input", "--pre",
-            "--constraint", str(constraints_path),
-            f"tesslore-cifi=={version}",
-        ],
-        check=True,
-    )
+    try:
+        subprocess.run(
+            [
+                str(python_executable), "-m", "pip", "install",
+                "--disable-pip-version-check", "--no-input", "--pre",
+                "--constraint", str(constraints_path),
+                f"tesslore-cifi=={version}",
+            ],
+            check=True,
+        )
+    except subprocess.CalledProcessError as error:
+        if version == "0.2.2a1":
+            raise RuntimeError(
+                "Could not install tesslore-cifi==0.2.2a1 from PyPI. "
+                "This action revision requires the 0.2.2a1 hardening API; "
+                "publish that package version before releasing this action. "
+                "The published 0.2.2a0 package is not API-compatible."
+            ) from error
+        raise
 
 
 def write_outputs(failure_count: int, matched_count: int, report_relative: str) -> None:
@@ -171,7 +352,7 @@ def write_outputs(failure_count: int, matched_count: int, report_relative: str) 
 
 
 def write_summary(
-    report_data: dict[str, Any],
+    diagnostic_count: int,
     failure_count: int,
     matched_count: int,
     report_relative: str,
@@ -181,7 +362,6 @@ def write_summary(
     if not summary_file:
         return
 
-    diagnostics = report_data.get("diagnostics") or []
     lines = [
         "## cifi — CI failure diagnostics",
         "",
@@ -190,7 +370,7 @@ def write_summary(
         "",
         "### Findings summary",
         "",
-        f"cifi produced {len(diagnostics)} diagnostic item(s).",
+        f"cifi produced {int(diagnostic_count)} diagnostic item(s).",
         "Diagnostic details and log context are available in the JSON report output.",
         "No diagnostic messages, paths, explanations or remediation text are copied into this summary.",
     ]
@@ -238,7 +418,7 @@ def workspace_directory(
 def execute() -> int:
     """Run cifi inside the isolated environment after installation."""
     (
-        _version,
+        selected_version,
         max_log_bytes,
         max_diagnostics,
         max_report_bytes,
@@ -263,6 +443,25 @@ def execute() -> int:
     from cifi.exporter import JSONExporter
     from cifi.pipeline import LogIntelligencePipeline
 
+    import inspect
+
+    pipeline_parameters = inspect.signature(LogIntelligencePipeline).parameters
+    exporter_parameters = inspect.signature(JSONExporter.export_json).parameters
+    missing_api = []
+    if not {"max_input_bytes", "max_diagnostics"}.issubset(pipeline_parameters):
+        missing_api.append("pipeline input/diagnostic limits")
+    if not {"redact_secrets", "max_bytes"}.issubset(exporter_parameters):
+        missing_api.append("redaction and report-size controls")
+    if not callable(getattr(JSONExporter, "write_json", None)):
+        missing_api.append("bounded streaming JSON writer")
+    if missing_api:
+        raise RuntimeError(
+            f"tesslore-cifi=={selected_version} is not compatible with this action. "
+            "Missing hardening API: " + ", ".join(missing_api) + ". "
+            "This action requires the 0.2.2a1 core release or a compatible newer version; "
+            "0.2.2a0 is not supported."
+        )
+
     log_path = workspace_file(
         os.environ.get("CIFI_LOG_FILE", ""), "log-file", workspace, must_exist=True
     )
@@ -275,7 +474,18 @@ def execute() -> int:
     parser_name = os.environ.get("CIFI_PARSER", "auto").strip().lower() or "auto"
     fail_on_findings = os.environ.get("CIFI_FAIL_ON_FINDINGS", "false").strip().lower()
 
-    log_content = read_log(log_path, max_log_bytes)
+    log_relative = PurePosixPath(*_workspace_parts(
+        os.environ.get("CIFI_LOG_FILE", ""), "log-file"
+    )).as_posix()
+    report_relative = PurePosixPath(*_workspace_parts(
+        os.environ.get("CIFI_REPORT_FILE", "cifi-report.json"), "report-file"
+    )).as_posix()
+
+    log_content = read_workspace_log(
+        workspace,
+        os.environ.get("CIFI_LOG_FILE", ""),
+        max_log_bytes,
+    )
     if not log_content.strip():
         raise ValueError("The supplied CI log file is empty.")
 
@@ -296,18 +506,17 @@ def execute() -> int:
     )
     matched_count = sum(1 for item in diagnostics if item.rule_match is not None)
 
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_json = JSONExporter().export_json(
+    write_workspace_report(
+        workspace,
+        os.environ.get("CIFI_REPORT_FILE", "cifi-report.json"),
+        JSONExporter(),
         report,
-        pretty=True,
+        max_bytes=max_report_bytes,
         redact_secrets=redact_secrets,
-        max_bytes=max_report_bytes - 1,
     )
-    report_path.write_text(report_json + "\n", encoding="utf-8")
 
-    report_relative = report_path.relative_to(workspace).as_posix()
     write_outputs(failure_count, matched_count, report_relative)
-    write_summary(json.loads(report_json), failure_count, matched_count, report_relative)
+    write_summary(len(diagnostics), failure_count, matched_count, report_relative)
 
     print(
         f"cifi completed: {failure_count} error diagnostic(s), "
