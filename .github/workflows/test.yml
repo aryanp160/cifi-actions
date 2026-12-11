@@ -109,9 +109,37 @@ jobs:
         run: |
           test -s "$REPORT_UTF16"
           test -s "$REPORT_UTF8_BOM"
-          grep -q "Findings" "$GITHUB_STEP_SUMMARY"
-          grep -q "Rule" "$GITHUB_STEP_SUMMARY"
-          ! grep -q "SECRET_SENTINEL_SHOULD_NOT_APPEAR" "$GITHUB_STEP_SUMMARY"
+          python - <<'PY'
+          import os
+          import runpy
+          import tempfile
+          from pathlib import Path
+
+          write_summary = runpy.run_path("run_cifi.py")["write_summary"]
+          sentinel = "SECRET_SENTINEL_SHOULD_NOT_APPEAR"
+
+          synthetic_report = {
+              "diagnostics": [{
+                  "summary": sentinel,
+                  "severity": "error",
+                  "category": "assertion_failure",
+                  "rule_match": {"rule_id": "R003", "rule_name": sentinel},
+                  "confidence_score": 0.95,
+                  "location": {"file_path": sentinel},
+                  "explainability": {"reason": sentinel},
+                  "suggested_remediation": sentinel,
+              }]
+          }
+
+          with tempfile.TemporaryDirectory() as temporary_directory:
+              summary_path = Path(temporary_directory) / "summary.md"
+              os.environ["GITHUB_STEP_SUMMARY"] = str(summary_path)
+              write_summary(synthetic_report, 1, 1, "cifi-report.json")
+              summary = summary_path.read_text(encoding="utf-8")
+              assert "Findings summary" in summary
+              assert "Rule matches" in summary
+              assert sentinel not in summary
+          PY
 
   strict-mode:
     name: fail-on-findings behavior
